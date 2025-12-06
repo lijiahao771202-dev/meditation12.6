@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom'
 import OpenAI from 'openai'
 import { speakGuided, stopSpeaking, getAudioContext, pauseSpeaking, resumeSpeaking } from '../utils/guidedTTS'
 import { useRef } from 'react'
+import ApiKeyModal from '../components/ApiKeyModal.jsx'
 
 const presets = {
   morning: { title: '清晨正念', prompt: '生成一段关于清晨正念的冥想脚本，时长10分钟，在段落间加入 [pause:2s]，在放慢处用 [rate:-10%]。' },
@@ -41,14 +42,27 @@ export default function GenerateScript() {
   const [tipIndex, setTipIndex] = useState(0)
   const progressTimerRef = useRef(null)
   const tipTimerRef = useRef(null)
+  const [apiKey, setApiKey] = useState(import.meta.env.VITE_OPENAI_API_KEY || localStorage.getItem('OPENAI_API_KEY') || '')
+  const [showApiKeyModal, setShowApiKeyModal] = useState(false)
+  const openaiRef = useRef(null)
 
   const attitudes = ['不评判','耐心','初学者心态','信任','不求','接纳','放下']
 
-  const openai = new OpenAI({
-    apiKey: import.meta.env.VITE_OPENAI_API_KEY,
-    baseURL: 'https://api.deepseek.com',
-    dangerouslyAllowBrowser: true,
-  })
+  useEffect(() => {
+    if (!apiKey) {
+      setShowApiKeyModal(true)
+      return
+    }
+    try {
+      openaiRef.current = new OpenAI({
+        apiKey,
+        baseURL: 'https://api.deepseek.com',
+        dangerouslyAllowBrowser: true,
+      })
+    } catch (e) {
+      setError('初始化 OpenAI 客户端失败，请检查 API Key')
+    }
+  }, [apiKey])
 
   async function generate() {
     setLoading(true)
@@ -67,11 +81,15 @@ export default function GenerateScript() {
       setTipIndex(prev => (prev + 1) % attitudes.length)
     }, 2500)
     try {
+      if (!openaiRef.current) {
+        setShowApiKeyModal(true)
+        throw new Error('未设置 OpenAI API Key')
+      }
       const messages = [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: promptText },
       ]
-      const res = await openai.chat.completions.create({ model: 'deepseek-chat', messages })
+      const res = await openaiRef.current.chat.completions.create({ model: 'deepseek-chat', messages })
       const content = res.choices?.[0]?.message?.content || ''
       setText(content)
       if (!analyserRef.current) {
@@ -110,7 +128,11 @@ export default function GenerateScript() {
         draw()
       }
     } catch (e) {
-      setError('生成失败，请稍后再试')
+      if (String(e?.message || e).includes('未设置 OpenAI API Key')) {
+        setError('未设置 OpenAI API Key，请先输入密钥')
+      } else {
+        setError('生成失败，请稍后再试')
+      }
       console.error(e)
       clearInterval(progressTimerRef.current)
       clearInterval(tipTimerRef.current)
@@ -131,12 +153,22 @@ export default function GenerateScript() {
 
   return (
     <div className="agent-page" style={{ padding: '12px' }}>
+      <ApiKeyModal
+        visible={showApiKeyModal}
+        onCancel={() => setShowApiKeyModal(false)}
+        onSave={(key) => {
+          try { localStorage.setItem('OPENAI_API_KEY', key) } catch {}
+          setApiKey(key)
+          setShowApiKeyModal(false)
+        }}
+      />
       <h2 className="gen-title">{preset.title}</h2>
-      <div className="gen-controls">
+      <div className="gen-controls" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
         <button className="btn-secondary" onClick={() => setShowPrompt(s => !s)}>{showPrompt ? '收起提示词' : '提示词'}</button>
         {showPrompt && (
           <button className="btn-primary" onClick={generate} disabled={loading}>{loading ? '生成中...' : '用此提示词生成'}</button>
         )}
+        <button className="btn-secondary" onClick={() => setShowApiKeyModal(true)}>更改 API Key</button>
       </div>
       {showPrompt && (
         <div style={{ maxWidth: 900, width: '80%', margin: '0 auto' }}>

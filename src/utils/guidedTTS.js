@@ -1,6 +1,10 @@
 let audioCtx = null
 let activeSources = []
 let currentPlayToken = 0
+let forceLocalTTS = false
+
+export function setForceLocalTTS(v) { forceLocalTTS = !!v }
+export function getForceLocalTTS() { return forceLocalTTS }
 
 const defaultPauseMap = {
   '，': 350, '、': 350, '；': 350, ',': 350, ';': 350,
@@ -78,12 +82,21 @@ function wsFetchBufferForPhrase(phrase, { voice, rateStr, pitchStr }) {
       const ws = new WebSocket('ws://localhost:8008')
       ws.binaryType = 'arraybuffer'
       const chunks = []
-      ws.onopen = () => { ws.send(JSON.stringify({ text: phrase, voice, rate: rateStr, pitch: pitchStr })) }
+      let timeoutId = null
+      ws.onopen = () => {
+        timeoutId = setTimeout(() => {
+          try { ws.close() } catch {}
+          reject(new Error('WebSocket连接超时：请确认后端 ws://localhost:8008 已启动'))
+        }, 8000)
+        ws.send(JSON.stringify({ text: phrase, voice, rate: rateStr, pitch: pitchStr }))
+      }
       ws.onmessage = (event) => { if (event.data instanceof ArrayBuffer) chunks.push(new Uint8Array(event.data)) }
-      ws.onerror = reject
+      ws.onerror = () => { reject(new Error('WebSocket连接错误：检查后端 TTS 服务 ws://localhost:8008')) }
       ws.onclose = async () => {
+        try { if (timeoutId) clearTimeout(timeoutId) } catch {}
         try {
           const total = chunks.reduce((sum, u8) => sum + u8.byteLength, 0)
+          if (total <= 0) return reject(new Error('未收到音频数据：请启动后端 TTS 服务 ws://localhost:8008'))
           const merged = new Uint8Array(total)
           let offset = 0
           for (const u8 of chunks) { merged.set(u8, offset); offset += u8.byteLength }
@@ -92,9 +105,9 @@ function wsFetchBufferForPhrase(phrase, { voice, rateStr, pitchStr }) {
           if (audioCtx.state === 'suspended') { try { await audioCtx.resume() } catch {} }
           const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer)
           resolve(audioBuffer)
-        } catch (e) { reject(e) }
+        } catch (e) { reject(new Error('音频解码失败：' + (e?.message || '未知错误'))) }
       }
-    } catch (e) { reject(e) }
+    } catch (e) { reject(new Error('创建 WebSocket 失败：' + (e?.message || '未知错误'))) }
   })
 }
 
@@ -145,8 +158,25 @@ export async function speakGuided(textToSpeak, opts = {}) {
   for (let i = 0; i < segs.length; i++) {
     const seg = segs[i]
     if (seg.type === 'pause') { scheduledStart += (seg.pauseMs || 0) / 1000; continue }
+    if (forceLocalTTS) {
+      await speakWebSpeech(seg.phrase, { rateStr, lang: (voice && voice.startsWith('zh-')) ? 'zh-CN' : 'en-US' })
+      if (!firstStarted) { firstStarted = true; try { typeof opts.onReady === 'function' && opts.onReady() } catch {} }
+      continue
+    }
     if (!buffersPromises[i]) buffersPromises[i] = wsFetchBufferForPhrase(seg.phrase, { voice, rateStr: seg.rateStr || rateStr, pitchStr: seg.pitchStr || pitchStr })
-    const buffer = await buffersPromises[i]
+    let buffer
+    try {
+      buffer = await buffersPromises[i]
+    } catch (e) {
+      try {
+        await speakWebSpeech(seg.phrase, { rateStr, lang: (voice && voice.startsWith('zh-')) ? 'zh-CN' : 'en-US' })
+        if (!firstStarted) {
+          firstStarted = true
+          try { typeof opts.onReady === 'function' && opts.onReady() } catch {}
+        }
+        continue
+      } catch {}
+    }
     if (myToken !== currentPlayToken) return
     const source = audioCtx.createBufferSource()
     source.buffer = buffer
@@ -173,6 +203,17 @@ export async function speakGuided(textToSpeak, opts = {}) {
       }
     }
   }
+}
+
+export async function checkTTSOnline(url = 'ws://localhost:8008') {
+  return new Promise((resolve) => {
+    try {
+      const ws = new WebSocket(url)
+      let timer = setTimeout(() => { try { ws.close() } catch {}; resolve(false) }, 1500)
+      ws.onopen = () => { try { clearTimeout(timer) } catch {}; try { ws.close() } catch {}; resolve(true) }
+      ws.onerror = () => { try { clearTimeout(timer) } catch {}; resolve(false) }
+    } catch { resolve(false) }
+  })
 }
 
 export async function fetchAudioBuffer(phrase, opts = {}) {

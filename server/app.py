@@ -81,7 +81,8 @@ def parse_ssml(ssml_text: str, default_voice: str):
     return segments
 
 
-async def tts_handler(websocket, path):
+async def tts_handler(websocket):
+    path = getattr(websocket, 'path', '/')
     print(f"tts_handler received path: {path}")
     print(f"tts_handler received connection")
     print("WebSocket connection established")
@@ -112,9 +113,13 @@ async def tts_handler(websocket, path):
                     async for chunk in communicate.stream():
                         print(f"SSML: Received chunk type: {chunk['type']}")
                         if chunk["type"] == "audio":
-                            # Debug: Save audio chunk to file
-                            with open("c:\\medetation\\server\\temp_audio_debug.mp3", "ab") as f:
-                                f.write(chunk["data"])
+                            try:
+                                pass
+                                # Debug 写入在非 Windows 环境可能失败，忽略
+                                # with open("c:\\medetation\\server\\temp_audio_debug.mp3", "ab") as f:
+                                #     f.write(chunk["data"])
+                            except Exception:
+                                pass
                             await websocket.send(chunk["data"])
                             print("SSML: Sent audio chunk")
                         elif chunk["type"] == "end":
@@ -128,9 +133,13 @@ async def tts_handler(websocket, path):
                         async for chunk in communicate.stream():
                             print(f"SSML Fallback: Received chunk type: {chunk['type']}")
                             if chunk["type"] == "audio":
-                                # Debug: Save audio chunk to file
-                                with open("c:\\medetation\\server\\temp_audio_debug.mp3", "ab") as f:
-                                    f.write(chunk["data"])
+                                try:
+                                    pass
+                                    # Debug 写入在非 Windows 环境可能失败，忽略
+                                    # with open("c:\\medetation\\server\\temp_audio_debug.mp3", "ab") as f:
+                                    #     f.write(chunk["data"])
+                                except Exception:
+                                    pass
                                 await websocket.send(chunk["data"])
                                 print("SSML Fallback: Sent audio chunk")
                             elif chunk["type"] == "end":
@@ -162,9 +171,13 @@ async def tts_handler(websocket, path):
                     async for chunk in communicate.stream():
                         print(f"Plain Text: Received chunk type: {chunk['type']}")
                         if chunk["type"] == "audio":
-                            # Debug: Save audio chunk to file
-                            with open("c:\\medetation\\server\\temp_audio_debug.mp3", "ab") as f:
-                                f.write(chunk["data"])
+                            try:
+                                pass
+                                # Debug 写入在非 Windows 环境可能失败，忽略
+                                # with open("c:\\medetation\\server\\temp_audio_debug.mp3", "ab") as f:
+                                #     f.write(chunk["data"])
+                            except Exception:
+                                pass
                             await websocket.send(chunk["data"])
                             print("Plain Text: Sent audio chunk")
                         elif chunk["type"] == "end":
@@ -184,7 +197,7 @@ async def tts_handler(websocket, path):
                 pass
 
 async def main():
-    async with websockets.serve(tts_handler, "localhost", 8008):
+    async with websockets.serve(tts_handler, "0.0.0.0", 8008):
         await asyncio.Future()  # run forever
 
 if __name__ == "__main__":

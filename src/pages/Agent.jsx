@@ -1,10 +1,14 @@
 import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import OpenAI from 'openai';
+import ApiKeyModal from '../components/ApiKeyModal.jsx'
 // 已移除旧的文字逐句引导组件（NarrationPlayer），统一使用 Web Audio 精确调度的引导播放
 
 export default function Agent() {
   const navigate = useNavigate();
+  const [apiKey, setApiKey] = useState(import.meta.env.VITE_OPENAI_API_KEY || localStorage.getItem('OPENAI_API_KEY') || '')
+  const [showApiKeyModal, setShowApiKeyModal] = useState(false)
+  const openaiRef = useRef(null)
   const [prompt, setPrompt] = useState('');
   const [generatedText, setGeneratedText] = useState('现在，请轻轻闭上双眼，感受身体的每一个部分。让呼吸自然而然深入，每一次吸气都带来平静，每一次呼气都带走紧张。');
   const [loading, setLoading] = useState(false);
@@ -44,13 +48,24 @@ export default function Agent() {
   // 已移除旧的 <audio> 播放与 WebSocket 长连接引用
 
   // 移除原生事件绑定，改为 JSX onClick，避免在某些情况下未绑定成功导致点击无反应
-  useEffect(() => {}, []);
+  useEffect(() => {
+    if (!apiKey) {
+      setShowApiKeyModal(true)
+      return
+    }
+    try {
+      openaiRef.current = new OpenAI({
+        apiKey,
+        baseURL: 'https://api.deepseek.com',
+        dangerouslyAllowBrowser: true,
+      })
+    } catch (e) {
+      console.error('初始化 OpenAI 客户端失败')
+      setError('初始化 OpenAI 客户端失败，请检查 API Key')
+    }
+  }, [apiKey])
 
-  const openai = new OpenAI({
-    apiKey: import.meta.env.VITE_OPENAI_API_KEY,
-    baseURL: 'https://api.deepseek.com',
-    dangerouslyAllowBrowser: true, // 允许在浏览器环境中运行
-  });
+  // 移除直接初始化，改为使用 openaiRef 与 apiKey 动态控制
 
   const playSelectedMessage = async () => {
     if (!selectedMessageContent) return;
@@ -66,13 +81,17 @@ export default function Agent() {
     setIsStreaming(true);
 
     try {
+      if (!openaiRef.current) {
+        setShowApiKeyModal(true)
+        throw new Error('未设置 OpenAI API Key')
+      }
       // 将系统提示词与会话上下文一起发送，提升互动感
       const messages = [
         { role: "system", content: systemPrompt },
         // 如果提供了 prompt，则使用 prompt；否则使用 chatInput
         { role: 'user', content: prompt.trim() }
       ];
-      const response = await openai.chat.completions.create({
+      const response = await openaiRef.current.chat.completions.create({
         model: "deepseek-chat",
         messages,
         stream: true,
@@ -95,7 +114,11 @@ export default function Agent() {
       }
     } catch (err) {
       console.error("Error generating meditation script:", err);
-      setError("生成冥想脚本失败，请稍后再试。");
+      if (String(err?.message || err).includes('未设置 OpenAI API Key')) {
+        setError('未设置 OpenAI API Key，请先输入密钥')
+      } else {
+        setError("生成冥想脚本失败，请稍后再试。");
+      }
     } finally {
       setLoading(false);
       if (fullResponseContent) {
@@ -222,7 +245,12 @@ export default function Agent() {
         const ws = new WebSocket('ws://localhost:8008');
         ws.binaryType = 'arraybuffer';
         const chunks = [];
+        let timeoutId = null;
         ws.onopen = () => {
+          timeoutId = setTimeout(() => {
+            try { ws.close(); } catch {}
+            reject(new Error('WebSocket连接超时：未收到音频数据，请确认 ws://localhost:8008 后端已启动'))
+          }, 8000);
           const payload = { text: phrase, voice, rate: rateStr, pitch: pitchStr };
           ws.send(JSON.stringify(payload));
         };
@@ -231,12 +259,16 @@ export default function Agent() {
             chunks.push(new Uint8Array(event.data));
           }
         };
-        ws.onerror = (err) => {
-          reject(err);
+        ws.onerror = () => {
+          reject(new Error('WebSocket连接错误：请检查后端 TTS 服务 ws://localhost:8008'))
         };
         ws.onclose = async () => {
+          try { if (timeoutId) clearTimeout(timeoutId); } catch {}
           try {
             const total = chunks.reduce((sum, u8) => sum + u8.byteLength, 0);
+            if (total <= 0) {
+              return reject(new Error('未收到音频数据：请启动后端 TTS 服务 ws://localhost:8008'))
+            }
             const merged = new Uint8Array(total);
             let offset = 0;
             for (const u8 of chunks) { merged.set(u8, offset); offset += u8.byteLength; }
@@ -253,11 +285,11 @@ export default function Agent() {
             const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
             resolve(audioBuffer);
           } catch (e) {
-            reject(e);
+            reject(new Error('音频解码失败：' + (e?.message || '未知错误')));
           }
         };
       } catch (e) {
-        reject(e);
+        reject(new Error('创建 WebSocket 失败：' + (e?.message || '未知错误')));
       }
     });
   }
@@ -345,7 +377,18 @@ export default function Agent() {
                     const optI = { voice: selectedVoice, rateStr: seg.rateStr || rateStr, pitchStr: seg.pitchStr || pitchStr };
                     buffersPromises[i] = wsFetchBufferForPhrase(seg.phrase, optI);
                 }
-                const buffer = await buffersPromises[i];
+                let buffer;
+                try {
+                    buffer = await buffersPromises[i];
+                } catch (e) {
+                    try {
+                        await window.speechSynthesis && speakWebSpeech(seg.phrase, { rateStr, lang: (selectedVoice && selectedVoice.startsWith('zh-')) ? 'zh-CN' : 'en-US' });
+                        if (i === 0) {
+                            setSpeakStatus('使用浏览器语音引擎回退')
+                        }
+                        continue;
+                    } catch {}
+                }
                 const source = ctx.createBufferSource();
                 source.buffer = buffer;
                 source.connect(ctx.destination);
@@ -429,6 +472,17 @@ export default function Agent() {
 
   return (
     <div className="agent-page" style={{ padding: '20px' }}>
+      <ApiKeyModal
+        visible={showApiKeyModal}
+        onCancel={() => setShowApiKeyModal(false)}
+        onSave={(key) => {
+          try {
+            localStorage.setItem('OPENAI_API_KEY', key)
+          } catch {}
+          setApiKey(key)
+          setShowApiKeyModal(false)
+        }}
+      />
       {/* Added meditation type cards with glass morphism style */}
       <div className="meditation-cards-container backdrop-blur-lg bg-white/60 border border-white/80 rounded-xl p-6 shadow-xl grid grid-cols-3 gap-4"
         style={{
@@ -512,11 +566,12 @@ export default function Agent() {
         </div>
       </div>
       <div className="deepseek-generator">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <button className="btn-secondary" onClick={() => setShowSystemPrompt(s => !s)}>
             {showSystemPrompt ? '隐藏系统提示词' : '编辑系统提示词'}
           </button>
           <button className="btn-primary" onClick={() => window.location.href = '/agent/voice'}>开始语音通话</button>
+          <button className="btn-secondary" onClick={() => setShowApiKeyModal(true)}>更改 API Key</button>
         </div>
         {showSystemPrompt && (
           <textarea
